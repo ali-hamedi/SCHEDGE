@@ -1,3 +1,6 @@
+import signal
+import threading
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -36,8 +39,19 @@ class Agent(mp.Process):
 
     def run(self):
         """Main loop where the agent keeps running, processing jobs."""
-        while self.runner_flag:
-            self.barrier.wait()  # wait for all agents to be synchronized
+        # Ctrl+C is handled by the environment process, which stops the workers
+        # through runner_flag/barrier.abort(); a worker killed mid barrier.wait()
+        # would otherwise leave the barrier in a state that blocks shutdown.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        current_job = None
+        while self.runner_flag.value:
+            try:
+                self.barrier.wait()  # wait for all agents to be synchronized
+            except threading.BrokenBarrierError:
+                # the environment aborted the barrier: shut down cleanly
+                break
+            if not self.runner_flag.value:
+                break
             if self.assigned_job is None:
                 self.assigned_job = self.state.assign_job_to_agent()
                 if self.assigned_job is None:
@@ -72,7 +86,8 @@ class Agent(mp.Process):
                 self.assigned_job = None
 
     def stop(self):
-        self.runner_flag = False
+        # runner_flag is shared memory, so this is visible inside the worker process
+        self.runner_flag.value = False
 
     def schedule(self, current_task_id, gin=None, diversity=None, utilization=None):
         # retrieve the necessary data

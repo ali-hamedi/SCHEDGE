@@ -31,7 +31,7 @@ The simulator is especially useful for exploring **trade-offs between execution 
 
 ## Quick start
 
-**Requirements:** Python 3 and a working PyTorch installation. The original code uses `torch.multiprocessing`; a local Linux environment is the most straightforward starting point. Exact Python/PyTorch versions have not been pinned or verified for this repository.
+**Requirements:** Python 3 and a working PyTorch installation. The original code uses `torch.multiprocessing`; a local Linux environment is the most straightforward starting point. `requirements.txt` lists every third-party import with minimum versions; the test suite has been run on Python 3.14 with NumPy 2.5, pandas 3.1, PyTorch 2.15 (CPU), NetworkX 3.7, Matplotlib 3.11 and seaborn 0.13.
 
 ```bash
 git clone https://github.com/ali-hamedi/SCHEDGE.git
@@ -40,17 +40,26 @@ cd SCHEDGE
 python -m venv .venv
 source .venv/bin/activate
 
-python -m pip install -r requirments.txt
-python -m pip install networkx matplotlib seaborn
+python -m pip install -r requirements.txt
 
-python main.py
+python main.py --iterations 200   # finite run
+python main.py                    # open-ended run, stop with Ctrl+C
 ```
 
-The additional install command is deliberate: `data/gen.py` imports `networkx`, and `environment/env.py` imports `matplotlib` and `seaborn`, but the checked-in `requirments.txt` currently lists only `numpy`, `pandas`, and `torch`.
+The historical `requirments.txt` file is kept and simply includes `requirements.txt`. For a CPU-only PyTorch build, install `torch` from the PyTorch CPU wheel index first.
 
 On Windows, activate the virtual environment with its platform-specific command. Since the runner creates multiple worker processes with the `spawn` start method, run it from a normal terminal rather than an interactive notebook.
 
-**Important:** The current `Environment.run()` uses an open-ended `while True` loop. There is no built-in “run N episodes and exit” setting in this checkout. Stop a local run manually (for example with `Ctrl+C`) after collecting sufficient observations; outputs and worker shutdown should be checked. This code has not been executed as part of this documentation review.
+**Run length.** By default `Environment.run()` keeps the original open-ended loop. Pass `--iterations N` (or set `environment_config["max_iterations"]`, or call `Environment().run(max_iterations=N)`) to stop after `N` environment iterations. In both cases, finishing or pressing `Ctrl+C` stops the worker processes and then writes the plots under `results/`. Note that this overwrites the example images tracked in `results/`.
+
+### Tests
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest tests
+```
+
+The tests generate small synthetic workloads in temporary directories. They cover configuration sanity, DAG/device generation, scheduler selection, and a finite two-worker run with clean shutdown. They do not reproduce the paper's experiments.
 
 ### Where data comes from
 
@@ -151,9 +160,11 @@ SCHEDGE/
 ├── model/
 │   ├── agent.py               # Worker process handling job/task scheduling
 │   └── schedulers.py          # Scheduling strategy implementations
+├── tests/                     # pytest suite (synthetic data, temporary paths)
 ├── results/                  # Example plots
 ├── arch.png                   # Architecture diagram
-├── requirments.txt            # Current dependency list (historical spelling)
+├── requirements.txt           # Runtime dependencies
+├── requirments.txt            # Historical filename; includes requirements.txt
 └── LICENSE
 ```
 
@@ -173,10 +184,10 @@ This section describes the **current code**, rather than all intended capabiliti
 | Heuristic scheduler | Class implemented and selectable; chooses a candidate using time, energy, and penalties |
 | Evolutionary scheduler | Class implemented and selectable; uses a small genetic search per scheduling decision |
 | Online neural scheduler | Experimental scaffold; action decoding returns placeholder frequency/voltage values and the update method is empty |
-| DRL scheduler | Requires a model implementing the expected interface; the runner currently supplies `model=None` |
+| DRL scheduler | Requires a model implementing the expected interface; none is wired into the runner, so selecting `drl` raises a clear error before workers start |
 | Multi-process agents | Implemented using `torch.multiprocessing` and shared state |
 | Dynamic topology | Configuration and generation scaffolding exist, but automatic device join/leave behavior is not wired into the main loop in this checkout |
-| Automated completion | Not implemented in the main loop; runs until interrupted or an error occurs |
+| Automated completion | Optional fixed iteration budget (`--iterations` / `max_iterations`); there is no workload-completion criterion, and the default is still open-ended |
 
 Treat the non-default paths as **extension points**, not polished APIs. Before presenting experimental comparisons as reproducible results, verify the specific branch and implementation used to produce them.
 
@@ -204,9 +215,9 @@ SchEdge accompanies the publication:
 
 ## Limitations and contributions
 
-This is an experimental academic codebase. Its source currently has limited dependency pinning, no dedicated automated test suite in the repository tree, and partially implemented scheduling modes. Changes to multiprocessing behavior or shared-state handling should be tested carefully.
+This is an experimental academic codebase. Its dependencies have lower bounds only, its test suite is a smoke-level check rather than a validation of research results, and some scheduling modes are only partially implemented. Changes to multiprocessing behavior or shared-state handling should be tested carefully.
 
-Useful contributions include a reproducible smoke test, explicit termination criteria, dependency pinning, scheduler-mode validation, stronger test coverage, and a consistent results export format. Open an issue describing the proposed change before large refactors.
+Useful contributions include seed control, a workload-completion termination criterion, stronger test coverage, and a consistent results export format. Open an issue describing the proposed change before large refactors.
 
 ## License
 

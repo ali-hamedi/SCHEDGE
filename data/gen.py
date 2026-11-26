@@ -19,11 +19,20 @@ class Generator:
         return cls._load_csv(cls.devices_path, cls.generate_devices)
 
     @classmethod
+    def _ensure_jobs_and_tasks(cls):
+        # jobs.csv and tasks.csv are generated together and must stay consistent;
+        # regenerate both if either one is missing.
+        if not (os.path.exists(cls.job_path) and os.path.exists(cls.tasks_path)):
+            cls.generate_jobs()
+
+    @classmethod
     def get_jobs(cls):
+        cls._ensure_jobs_and_tasks()
         return cls._load_csv(cls.job_path, cls.generate_jobs)
 
     @classmethod
     def get_tasks(cls):
+        cls._ensure_jobs_and_tasks()
         tasks = cls._load_csv(cls.tasks_path, cls.generate_jobs)
         for task in tasks:
             task['pred_count'] = len(task['predecessors'])
@@ -43,7 +52,7 @@ class Generator:
         start_node_number = 1
 
         for job_id in range(config["num_jobs"]):
-            if job_id % (config["num_jobs"] // 10) == 0:
+            if job_id % max(1, config["num_jobs"] // 10) == 0:
                 print(f"Generating jobs: {job_id / config['num_jobs'] * 100:.2f}%")
 
             num_nodes = random.randint(config["min_num_nodes_dag"], config["max_num_nodes_dag"])
@@ -68,6 +77,8 @@ class Generator:
             }
             jobs_data.append(job_info)
 
+        os.makedirs(os.path.dirname(cls.job_path), exist_ok=True)
+        os.makedirs(os.path.dirname(cls.tasks_path), exist_ok=True)
         pd.DataFrame(jobs_data).to_csv(cls.job_path, index=False)
         pd.DataFrame(tasks_data).to_csv(cls.tasks_path, index=False)
         return jobs_data, tasks_data
@@ -102,10 +113,10 @@ class Generator:
             "capacitance": np.random.uniform(*config["capacitance"]) * 1e-9,
             "powerIdle": float(np.random.choice(config["powerIdle"])) * 1e-6,
             "battery_capacity": cls._generate_value(config["battery_capacity"]) * 1e6,
-            "acceptable_tasks": list(np.random.choice(jobs_config["task"]["task_kinds"],
+            "acceptable_tasks": [int(k) for k in np.random.choice(jobs_config["task"]["task_kinds"],
                                                       size=np.random.randint(config["num_acceptable_task"][0],
                                                                              config["num_acceptable_task"][1]),
-                                                      replace=False)),
+                                                      replace=False)],
             "is_safe": int(np.random.choice([0, 1], p=[config["safe"][0], config["safe"][1]])),
             "maxQueue":config['maxQueue'],
         }
@@ -178,9 +189,9 @@ class Generator:
             "capacitance": np.random.uniform(*device_config["capacitance"]) * 1e-9,
             "powerIdle": float(np.random.choice(device_config["powerIdle"])) * 1e-6,
             "battery_capacity": cls._generate_value(device_config["battery_capacity"]) * 1e6,
-            "acceptable_tasks": list(np.random.choice(jobs_config["task"]["task_kinds"],
+            "acceptable_tasks": [int(k) for k in np.random.choice(jobs_config["task"]["task_kinds"],
                                                       size=np.random.randint(3, 4),
-                                                      replace=False)),
+                                                      replace=False)],
             "is_safe": int(np.random.choice([0, 1], p=[device_config["safe"][0], device_config["safe"][1]])),
             "maxQueue":device_config['maxQueue'],
         }

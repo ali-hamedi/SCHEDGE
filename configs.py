@@ -177,5 +177,7 @@ environment_config = {
     "multi_agent": 16,
     "time_out_counter": 100,
     "window": {"size": 15, "max_jobs": 3, "clock": 10},
-    "display": True
+    "display": True,
+    # None: run until interrupted (original behaviour); an int stops after N iterations
+    "max_iterations": None,
 }

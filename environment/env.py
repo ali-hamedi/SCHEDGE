@@ -1,5 +1,7 @@
 import os
+import signal
 import time
+import threading
 import traceback
 
 import numpy as np
@@ -23,6 +25,36 @@ from model.schedulers import (
 import torch.multiprocessing as mp
 
 from configs import environment_config, learning_config, devices_config
+
+
+SCHEDULERS = {
+    "offline": OfflineScheduler,
+    "heuristic": HeuristicScheduler,
+    "evolutionary": EvolutionaryScheduler,
+    "online": OnlineScheduler,
+    "drl": DRLScheduler,
+}
+
+
+def make_scheduler(scheduler_type, state, devices, model=None):
+    """Build the scheduler selected by ``environment_config['scheduler_type']``.
+
+    Raises ValueError for unknown names and for the DRL scheduler when no
+    model is supplied (the runner does not ship a trained DRL model).
+    """
+    if scheduler_type not in SCHEDULERS:
+        raise ValueError(
+            f"Unknown scheduler_type {scheduler_type!r}; "
+            f"expected one of {sorted(SCHEDULERS)}")
+    if scheduler_type == "drl":
+        if model is None:
+            raise ValueError(
+                "scheduler_type 'drl' needs a model implementing "
+                "predict_action()/update(); none is wired into the runner. "
+                "Pass one via make_scheduler(..., model=...) or choose "
+                "offline/heuristic/evolutionary/online.")
+        return DRLScheduler(state, devices, model=model)
+    return SCHEDULERS[scheduler_type](state, devices)
 
 
 class Environment:
@@ -51,27 +83,31 @@ class Environment:
         self.tasks = Generator.get_tasks()
         print("Data loaded")
 
-    def run(self):
+    def run(self, max_iterations=None):
+        """Run the simulation.
+
+        max_iterations: stop after this many environment iterations. ``None``
+        (the default, or ``environment_config['max_iterations']``) keeps the
+        original open-ended behaviour; stop such a run with Ctrl+C.
+        """
+        if max_iterations is None:
+            max_iterations = environment_config.get('max_iterations')
+        if max_iterations is not None and (
+                not isinstance(max_iterations, int) or max_iterations < 1):
+            raise ValueError(
+                f"max_iterations must be a positive integer or None, got {max_iterations!r}")
+
+        # validate the scheduler before any worker process is started
+        scheduler = make_scheduler(
+            environment_config['scheduler_type'], self.state, self.devices)
+
         # setting up workers and their barriers
         self.workers = []
         barrier = mp.Barrier(environment_config['multi_agent'] + 1)
+        self.barrier = barrier
         # kick off the state
         self.state.update(self.manager)
         print("Starting agents .....")
-
-        TEST_SCHEDULER = environment_config['scheduler_type']
-
-        if TEST_SCHEDULER == "offline":
-            scheduler = OfflineScheduler(self.state, self.devices)
-        elif TEST_SCHEDULER == "online":
-            scheduler = OnlineScheduler(self.state, self.devices)
-        elif TEST_SCHEDULER == "drl":
-            scheduler = DRLScheduler(
-                self.state, self.devices, model=None)  # use your model
-        elif TEST_SCHEDULER == "heuristic":
-            scheduler = HeuristicScheduler(self.state, self.devices)
-        elif TEST_SCHEDULER == "evolutionary":
-            scheduler = EvolutionaryScheduler(self.state, self.devices)
 
         for i in range(environment_config['multi_agent']):
 
@@ -83,7 +119,7 @@ class Environment:
         iteration = 0
         try:
             print("Simulation starting...")
-            while True:
+            while max_iterations is None or iteration < max_iterations:
                 if iteration % 10 == 0 and iteration != 0:
                     print(f"iteration : {iteration}", len(self.state.jobs))
                     if iteration % 100 == 0:
@@ -101,20 +137,47 @@ class Environment:
             print("Caught an unexpected exception:", e)
             traceback.print_exc()
         finally:
+            # a repeated Ctrl+C must not interrupt the (time-bounded) cleanup
+            previous_handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
             print("Simulation Finished")
+            self.iterations_run = iteration
+            # stop the workers first so a failure while plotting cannot leave
+            # them blocked on the barrier
+            try:
+                self.shutdown_workers()
+            finally:
+                signal.signal(signal.SIGINT, previous_handler)
+
             print("Saving Logs......")
-            self.save_time_log(learning_config['result_time_plot'])
-            self.make_agents_plots()
+            try:
+                self.save_time_log(learning_config['result_time_plot'])
+                self.make_agents_plots()
+            except Exception as e:
+                print("Could not save logs/plots:", e)
+                traceback.print_exc()
 
-            # stopping and terminating the workers
-            for worker in self.workers:
-                worker.stop()
-            for worker in self.workers:
-                if worker.is_alive():
-                    worker.terminate()
-                    worker.join()
+    def shutdown_workers(self, timeout=10):
+        """Signal all workers to stop, release them from the barrier and join them."""
+        workers = getattr(self, 'workers', [])
+        for worker in workers:
+            worker.stop()
+        barrier = getattr(self, 'barrier', None)
+        if barrier is not None:
+            # wakes up workers blocked in barrier.wait() with BrokenBarrierError.
+            # abort() can block if a worker died inside wait(), so bound it.
+            aborter = threading.Thread(target=barrier.abort, daemon=True)
+            aborter.start()
+            aborter.join(timeout)
+        for worker in workers:
+            worker.join(timeout)
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join()
 
-    def save_time_log(self, path=learning_config['result_time_plot']):
+    def save_time_log(self, path=None):
+        if path is None:
+            path = learning_config['result_time_plot']
         if len(self.time_log) <= 10:
             return
         # saving time log gathered in the simulation
@@ -131,10 +194,13 @@ class Environment:
         plt.xlabel("iteration")
         plt.ylabel("sleeping time")
         plt.grid(True)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
         plt.savefig(path)
+        plt.close()
 
-    def make_agents_plots(self, plot_path=learning_config['result_plot_path']):
+    def make_agents_plots(self, plot_path=None):
+        if plot_path is None:
+            plot_path = learning_config['result_plot_path']
         # saving the agent logs gatherd from the state
         filtered_data = {k: v for k, v in self.state.agent_log.items() if v}
         time_list = [v["time"] for v in filtered_data.values()]
@@ -242,4 +308,6 @@ class Environment:
         plt.tight_layout()
 
         # Save the plots to an image file
+        os.makedirs(os.path.dirname(plot_path) or '.', exist_ok=True)
         plt.savefig(plot_path)
+        plt.close(fig)
